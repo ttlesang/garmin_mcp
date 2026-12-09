@@ -2,8 +2,11 @@
 Data management functions for Garmin Connect MCP Server
 """
 import json
+import math
 import datetime
 from typing import Any, Dict, List, Optional, Union
+
+from garmin_mcp.local_time import resolve_local_time, to_host_naive
 
 # The garmin_client will be set by the main file
 garmin_client = None
@@ -36,24 +39,46 @@ def register_tools(app):
     ) -> str:
         """Add body composition data
         
+        Times without an offset use GARMIN_TZ (IANA name) if set,
+        otherwise UTC. Supply an offset or GARMIN_TZ for the user's local time.
+        If the server's DST rollback makes FIT encoding ambiguous, the write
+        is rejected; run the server with TZ=UTC and retry.
+
         Args:
-            date: Date in YYYY-MM-DD format
+            date: Date (YYYY-MM-DD, recorded at 12:00 in GARMIN_TZ or UTC) or timestamp
+                (YYYY-MM-DDTHH:MM[:SS], optionally with a UTC offset)
             weight: Weight in kg
             percent_fat: Body fat percentage
             percent_hydration: Hydration percentage
-            visceral_fat_mass: Visceral fat mass
-            bone_mass: Bone mass
-            muscle_mass: Muscle mass
-            basal_met: Basal metabolic rate
-            active_met: Active metabolic rate
+            visceral_fat_mass: Visceral fat mass in kg (not grams)
+            bone_mass: Bone mass in kg (not grams)
+            muscle_mass: Muscle mass in kg (not grams)
+            basal_met: Basal metabolic rate in kcal/day
+            active_met: Active metabolic rate in kcal/day
             physique_rating: Physique rating
             metabolic_age: Metabolic age
             visceral_fat_rating: Visceral fat rating
             bmi: Body Mass Index
         """
         try:
+            # garminconnect 0.3.2 writes these as FIT uint16 values scaled by
+            # 100. 0xFFFF is the invalid-value sentinel, not a numeric mass.
+            for field, value in {
+                "weight": weight, "visceral_fat_mass": visceral_fat_mass,
+                "bone_mass": bone_mass, "muscle_mass": muscle_mass,
+            }.items():
+                if value is not None and (
+                    not math.isfinite(value) or not 0 <= value < 655.35
+                ):
+                    raise ValueError(
+                        f"{field} must be a finite value in kg (not grams), "
+                        "at least 0 and below 655.35 for FIT encoding"
+                    )
+            # garminconnect reads the timestamp in the host's zone, so pass the
+            # intended instant as host-local time.
+            measured_at = to_host_naive(resolve_local_time(date))
             result = garmin_client.add_body_composition(
-                date,
+                measured_at.isoformat(timespec="seconds"),
                 weight=weight,
                 percent_fat=percent_fat,
                 percent_hydration=percent_hydration,
@@ -76,7 +101,8 @@ def register_tools(app):
         systolic: int,
         diastolic: int,
         pulse: int,
-        notes: Optional[str] = None
+        notes: Optional[str] = None,
+        timestamp: Optional[str] = None
     ) -> str:
         """Set blood pressure values
         
@@ -85,10 +111,18 @@ def register_tools(app):
             diastolic: Diastolic pressure (bottom number)
             pulse: Pulse rate
             notes: Optional notes
+            timestamp: When the reading was taken, as YYYY-MM-DDTHH:MM[:SS]
+                with an optional UTC offset. Without an offset, GARMIN_TZ is
+                used if set, otherwise UTC. Defaults to now in that zone.
         """
         try:
+            measured_at = resolve_local_time(timestamp)
+            # garminconnect keeps the offset-aware wall time as local and
+            # converts it to GMT itself.
             result = garmin_client.set_blood_pressure(
-                systolic, diastolic, pulse, notes=notes
+                systolic, diastolic, pulse,
+                timestamp=measured_at.isoformat(timespec="seconds"),
+                notes=notes,
             )
             return json.dumps(result, indent=2)
         except Exception as e:
