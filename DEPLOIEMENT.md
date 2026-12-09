@@ -199,6 +199,8 @@ GARMIN_MCP_IMAGE=ghcr.io/ttlesang/garmin-mcp:sha-<commit> docker compose up -d
 | `GARMIN_MCP_READ_ONLY=true` | L'IA peut lire vos données mais ne peut rien créer, modifier ni supprimer. |
 | `GARMIN_DISABLED_TOOLS=delete_workouts,delete_weigh_ins` | Désactive des outils précis (liste séparée par des virgules). |
 | `GARMIN_ENABLED_TOOLS=get_activities,get_sleep_data` | N'active **que** ces outils. |
+| `GARMIN_TZ=Europe/Paris` | Fuseau utilisé pour les pesées et la tension saisies sans fuseau (sinon UTC). |
+| `GARMIN_TOOL_PROFILE=minimal` | N'expose qu'un sous-ensemble d'outils prédéfini (voir `src/garmin_mcp/tool_profiles.py`), pour alléger le contexte de l'assistant. |
 
 ---
 
