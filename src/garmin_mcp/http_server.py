@@ -48,9 +48,11 @@ MAX_BODY_BYTES = int(os.getenv("GARMIN_MCP_MAX_BODY_BYTES", str(2 * 1024 * 1024)
 MAX_REGISTERED_CLIENTS = int(os.getenv("GARMIN_MCP_MAX_CLIENTS", "50"))
 MAX_REDIRECT_URIS = 10
 MAX_URI_LENGTH = 2048
-# Brute-force protection for the authorization page. The counter is global
-# (not per IP) because behind a reverse proxy every request shares one IP.
+# Brute-force protection for the authorization page, counted per client IP.
+# Behind a reverse proxy the real IP comes from X-Forwarded-For, which uvicorn
+# only honours from the addresses listed in FORWARDED_ALLOW_IPS.
 LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_TRACKED_IPS = 10_000
 LOGIN_LOCKOUT_SECONDS = 900
 LOGIN_FAILURE_DELAY_SECONDS = 1.0  # slows down online guessing
 MIN_ADMIN_PASSWORD_LENGTH = 12
@@ -683,7 +685,7 @@ class OAuthMcpBridge:
         self.sessions: dict[str, StdioMcpSession] = {}
         self.session_last_used: dict[str, float] = {}
         self.session_owners: dict[str, str] = {}
-        self._login_failures: list[float] = []
+        self._login_failures: dict[str, list[float]] = {}
 
     @staticmethod
     def _read_store(path: Path) -> dict[str, Any] | None:
@@ -792,16 +794,25 @@ class OAuthMcpBridge:
     def pop_refresh_token(self, token: str) -> RefreshTokenRecord | None:
         return self.refresh_tokens.pop(_hash_secret(token), None)
 
-    def login_locked(self) -> bool:
+    def _prune_login_failures(self) -> None:
         cutoff = time.monotonic() - LOGIN_LOCKOUT_SECONDS
-        self._login_failures = [t for t in self._login_failures if t > cutoff]
-        return len(self._login_failures) >= LOGIN_MAX_FAILURES
+        self._login_failures = {
+            ip: recent
+            for ip, failures in self._login_failures.items()
+            if (recent := [t for t in failures if t > cutoff])
+        }
 
-    def record_login_failure(self) -> None:
-        self._login_failures.append(time.monotonic())
+    def login_locked(self, ip: str) -> bool:
+        self._prune_login_failures()
+        return len(self._login_failures.get(ip, [])) >= LOGIN_MAX_FAILURES
 
-    def reset_login_failures(self) -> None:
-        self._login_failures.clear()
+    def record_login_failure(self, ip: str) -> None:
+        if ip not in self._login_failures and len(self._login_failures) >= LOGIN_MAX_TRACKED_IPS:
+            return
+        self._login_failures.setdefault(ip, []).append(time.monotonic())
+
+    def reset_login_failures(self, ip: str) -> None:
+        self._login_failures.pop(ip, None)
 
     def prune_expired(self) -> None:
         now = _now()
@@ -1268,7 +1279,8 @@ def create_app(
                 auth.redirect_uri, "access_denied", auth.state, "The user denied the request"
             )
 
-        if bridge.login_locked():
+        client_ip = request.client.host if request.client else "unknown"
+        if bridge.login_locked(client_ip):
             return _render_authorize_page(
                 auth,
                 form,
@@ -1277,13 +1289,13 @@ def create_app(
             )
 
         if not _secret_matches(form.get("password"), admin_password_hash):
-            bridge.record_login_failure()
+            bridge.record_login_failure(client_ip)
             await asyncio.sleep(LOGIN_FAILURE_DELAY_SECONDS)
             return _render_authorize_page(
                 auth, form, error="Mot de passe incorrect.", status_code=401
             )
 
-        bridge.reset_login_failures()
+        bridge.reset_login_failures(client_ip)
         code = secrets.token_urlsafe(32)
         bridge.authorization_codes[code] = AuthorizationCodeRecord(
             code=code,
@@ -1598,7 +1610,8 @@ def main() -> None:
             )
     print(f"Public URL: {base_url}  (MCP endpoint: {base_url}/sse)", file=sys.stderr)
     app = create_app(base_url=base_url, admin_password=admin_password)
-    # proxy_headers lets uvicorn trust X-Forwarded-* from the local reverse proxy.
+    # proxy_headers lets uvicorn take the client IP from X-Forwarded-For, only
+    # for requests coming from FORWARDED_ALLOW_IPS (the reverse proxy).
     uvicorn.run(app, host=host, port=port, proxy_headers=True)
 
 
