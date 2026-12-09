@@ -52,6 +52,15 @@ This repository uses GitHub Actions for continuous integration and security chec
 1. `dependency-check` - Security and dependency validation
 2. `code-quality` - Code syntax and import checks
 
+### 4. Docker image (`docker.yml`)
+
+**Triggers:** push to `main`, manual run
+
+Runs the unit and integration tests, then builds the `Dockerfile` and pushes
+`ghcr.io/<owner>/garmin-mcp` tagged `latest` and `sha-<full commit sha>`.
+Deployment is a `docker compose pull && docker compose up -d` on the server
+(see `DEPLOIEMENT.md`).
+
 ## Running Tests Locally
 
 To run the same tests that CI runs:
