@@ -13,6 +13,9 @@ Run with: pytest tests/e2e/ -m e2e
 Or skip with: pytest -m "not e2e"
 """
 
+import os
+import sys
+import json
 import pytest
 import asyncio
 from datetime import datetime
@@ -27,6 +30,22 @@ from mcp.client.stdio import stdio_client
 load_dotenv()
 
 
+def _build_server_params():
+    """Construct MCP server parameters using the active Python interpreter."""
+    env = os.environ.copy()
+    repo_root = Path(__file__).resolve().parents[2]
+    src_path = repo_root / "src"
+    if str(src_path) not in env.get("PYTHONPATH", ""):
+        env["PYTHONPATH"] = os.pathsep.join(
+            filter(None, [str(src_path), env.get("PYTHONPATH", "")])
+        )
+    return StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "garmin_mcp"],
+        env=env,
+    )
+
+
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)  # Pytest timeout
@@ -39,11 +58,7 @@ async def test_mcp_server_connection():
     - May require MFA code input if tokens are expired
     """
     # Use python module execution instead of direct script path
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,  # Uses current environment which includes .env variables
-    )
+    server_params = _build_server_params()
 
     # Connect to server with timeout
     try:
@@ -75,13 +90,9 @@ async def test_mcp_server_connection():
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.timeout(30)
-async def test_list_activities_tool():
-    """Test the list_activities MCP tool with real API"""
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+async def test_get_activities_tool():
+    """Test the get_activities MCP tool with real API"""
+    server_params = _build_server_params()
 
     try:
         async with asyncio.timeout(20):
@@ -89,18 +100,22 @@ async def test_list_activities_tool():
                 async with ClientSession(read, write) as session:
                     await session.initialize()
 
-                    # Test list_activities
+                    # Test the registered recent-activities tool.
                     result = await session.call_tool(
-                        "list_activities",
-                        arguments={"limit": 2}
+                        "get_activities",
+                        arguments={"start": 0, "limit": 2}
                     )
 
                     # Verify result
                     assert result is not None
+                    assert not result.isError, result.content
                     assert len(result.content) > 0
+                    text = result.content[0].text
+                    if text != "No activities found.":
+                        assert "activities" in json.loads(text)
 
                     # Print result for debugging
-                    print(f"\nlist_activities result preview:")
+                    print(f"\nget_activities result preview:")
                     print(result.content[0].text[:500] + "...")
     except asyncio.TimeoutError:
         pytest.fail("Tool execution timed out - check your Garmin credentials and network")
@@ -111,11 +126,7 @@ async def test_list_activities_tool():
 @pytest.mark.timeout(30)
 async def test_get_steps_data_tool():
     """Test the get_steps_data MCP tool with real API"""
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     try:
         async with asyncio.timeout(20):
@@ -147,11 +158,7 @@ async def test_get_steps_data_tool():
 @pytest.mark.timeout(45)
 async def test_multiple_tools():
     """Test multiple MCP tools in a single session"""
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     try:
         async with asyncio.timeout(40):
@@ -163,20 +170,18 @@ async def test_multiple_tools():
 
                     # Test multiple tools
                     tools_to_test = [
-                        ("list_activities", {"limit": 1}),
+                        ("get_activities", {"start": 0, "limit": 1}),
                         ("get_steps_data", {"date": today}),
                         ("get_user_profile", {}),
                     ]
 
                     for tool_name, args in tools_to_test:
-                        try:
-                            result = await session.call_tool(tool_name, arguments=args)
-                            assert result is not None
-                            print(f"\n✓ {tool_name} succeeded")
-                        except Exception as e:
-                            print(f"\n✗ {tool_name} failed: {str(e)}")
-                            # Don't fail the test for individual tool failures
-                            # Some tools may not have data available
+                        result = await session.call_tool(tool_name, arguments=args)
+                        assert result is not None
+                        assert not result.isError, result.content
+                        assert result.content
+                        assert not result.content[0].text.startswith("Error"), result.content
+                        print(f"\n✓ {tool_name} succeeded")
     except asyncio.TimeoutError:
         pytest.fail("Multiple tools test timed out - check your Garmin credentials and network")
 
@@ -202,11 +207,7 @@ async def test_schedule_workouts_tool():
     import os
     import json
 
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     workout_ids_env = os.environ.get("GARMIN_TEST_WORKOUT_IDS", "")
     dates_env = os.environ.get("GARMIN_TEST_SCHEDULE_DATES", "")
@@ -265,11 +266,7 @@ async def test_upload_workouts_tool():
     """
     import json
 
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     minimal_workout = {
         "workoutName": "e2e Test Workout - DELETE ME",
@@ -321,7 +318,7 @@ async def test_upload_workouts_tool():
                     if created_ids:
                         await session.call_tool(
                             "delete_workouts",
-                            arguments={"workout_ids": created_ids}
+                            arguments={"workout_ids": created_ids, "confirm": True}
                         )
                         print(f"\nCleaned up workout IDs: {created_ids}")
     except asyncio.TimeoutError:
@@ -343,11 +340,7 @@ async def test_delete_workouts_tool():
     """
     import json
 
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     try:
         async with asyncio.timeout(50):
@@ -355,10 +348,19 @@ async def test_delete_workouts_tool():
                 async with ClientSession(read, write) as session:
                     await session.initialize()
 
+                    # Without confirm, the tool must preview only and not delete.
+                    preview = await session.call_tool(
+                        "delete_workouts",
+                        arguments={"workout_ids": [0, 1]}
+                    )
+                    preview_data = json.loads(preview.content[0].text)
+                    assert preview_data["status"] == "needs_confirmation"
+                    assert preview_data["total"] == 2
+
                     # Use dummy IDs — expected to fail at the API level but handled gracefully
                     result = await session.call_tool(
                         "delete_workouts",
-                        arguments={"workout_ids": [0, 1]}
+                        arguments={"workout_ids": [0, 1], "confirm": True}
                     )
 
                     assert result is not None
@@ -393,11 +395,7 @@ async def test_schedule_workouts_inline_upload():
     """
     import json
 
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     inline_workout = {
         "workoutName": "e2e Inline Test - DELETE ME",
@@ -449,7 +447,7 @@ async def test_schedule_workouts_inline_upload():
                     if created_ids:
                         await session.call_tool(
                             "delete_workouts",
-                            arguments={"workout_ids": created_ids}
+                            arguments={"workout_ids": created_ids, "confirm": True}
                         )
                         print(f"\nCleaned up workout IDs: {created_ids}")
     except asyncio.TimeoutError:
@@ -471,11 +469,7 @@ async def test_schedule_workouts_missing_required_fields():
     """
     import json
 
-    server_params = StdioServerParameters(
-        command="python",
-        args=["-m", "garmin_mcp"],
-        env=None,
-    )
+    server_params = _build_server_params()
 
     try:
         async with asyncio.timeout(50):
