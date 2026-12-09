@@ -8,11 +8,18 @@
 #       reverse_proxy garmin-mcp:3000
 #   }
 #
+# The image is built and published to ghcr.io by .github/workflows/docker.yml
+# on every push to main. See DEPLOIEMENT.md for the full procedure.
+#
 # 1. docker network create edge        (once; skip if the proxy already made it)
 # 2. cp .env.example .env               and fill in the values
-# 3. docker compose up -d --build
+# 3. docker compose pull && docker compose up -d
+#
+# Pin a given build with GARMIN_MCP_IMAGE=ghcr.io/ttlesang/garmin-mcp:sha-<commit>.
+# For a local build instead: docker compose build && docker compose up -d
 services:
   garmin-mcp:
+    image: ${GARMIN_MCP_IMAGE:-ghcr.io/ttlesang/garmin-mcp:latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -25,6 +32,10 @@ services:
     env_file: .env
     environment:
       - PORT=3000
+      # The port is reachable only through the reverse proxy on the edge
+      # network, so trust its X-Forwarded-For: the per-IP login lockout then
+      # sees the real client address instead of the proxy's.
+      - FORWARDED_ALLOW_IPS=*
 
     # Reachable only by containers on the same network (the reverse proxy).
     expose:
